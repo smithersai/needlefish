@@ -82,6 +82,38 @@ Zig 0.17.1 exits 0 when a fuzz process fails, so `fuzz.sh` fails the job when th
 `input saved to`. src/testing/fuzz.zig skips its seeded driver in the instrumented build
 (`builtin.fuzz`): the fuzzer runs a test again for every batch, and the soak already ran.
 
+## A red nightly: cancelled or failed
+
+Read the run's conclusion first, then each job's:
+
+```sh
+gh run view RUN_ID -R smithersai/needlefish                # jobs, failed steps, annotations
+gh run view RUN_ID -R smithersai/needlefish --json number,conclusion,jobs \
+  --jq '.number, (.jobs[] | [.name, .conclusion, .databaseId] | @tsv)'
+```
+
+The jobs are named `warm`, `release-safe`, `swarm`, `fuzz (0)` to `fuzz (5)` and `macos`.
+
+| Run shows | Cause | Evidence |
+| --- | --- | --- |
+| `cancelled`, an annotation "Canceling since a higher priority waiting request for 'nightly' exists" | a newer nightly started (`concurrency: nightly`, `cancel-in-progress`) | the newer run; nothing to fix |
+| `cancelled`, an annotation "has exceeded the maximum execution time of N minutes" | a job hit its `timeout-minutes` (60 `warm`, 120 `macos`, 180 the rest) | that job's log: the last step it printed |
+| `cancelled`, no annotation | someone cancelled it | nothing to fix |
+| `failure` | a step exited non-zero; its job is `failure` | `gh run view RUN_ID -R smithersai/needlefish --log-failed` |
+
+A cancelled job ran no failing step, so its log proves nothing about the code. The `fuzz`
+matrix has `fail-fast: false`: one red group does not cancel the other five.
+
+A failing `fuzz (N)` job fails in its step `fuzz and seeded soak (fresh seed per run, replay
+with -Dfuzz-seed)`. `fuzz.sh` prints `fuzz: RUNS: STEPS` before each line of its group and
+`fuzz: RUNS: S s, failed=1` after a red one; `RUNS` is `soak` for a soak-only line. Above that
+line, a failed seeded soak prints the failing test; a failed fuzz target prints
+`input saved to '...'`, and the job uploads the input as the artifact `fuzz-crash-N`
+(`gh run download RUN_ID -R smithersai/needlefish -n fuzz-crash-N`). The seed is the run
+*number* (`--json number` above, `GITHUB_RUN_NUMBER`), not the run ID in the URL: replay with
+`-Dfuzz-seed=NUMBER`. The `swarm` fresh seeds start at NUMBER × 100000. One job's whole log:
+`gh run view --job JOB_ID -R smithersai/needlefish --log`, with `databaseId` as `JOB_ID`.
+
 ## Caches
 
 - Compile cache (`.zig-cache`, `.github/actions/zig` `local-cache: restore`). Zig's cache is
