@@ -624,18 +624,20 @@ test "service: seeded fuzz of the throttling predicate behind forced blobs" {
 }
 
 test "service: fuzz the throttling predicate" {
-    try testing.fuzz({}, fuzz_throttling, .{});
+    try testing.fuzz({}, fuzz_throttling, .{
+        .corpus = &.{&.{ 0xff, 0xff, 1, 0xff, 0xff, 0, 0, 0, 1, 0, 0, 0 }},
+    });
 }
 
 fn fuzz_throttling(_: void, smith: *testing.Smith) anyerror!void {
     var bytes: [12]u8 = @splat(0);
     _ = smith.slice(&bytes);
     var service: Service = undefined;
-    const start: u64 = 1 + std.mem.readInt(u16, bytes[0..2], .little);
+    const start: u64 = 1 + @as(u64, std.mem.readInt(u16, bytes[0..2], .little));
     service.throttle = throttle.Throttle.init(.{
         .strategy = @fromBackingInt(@intCast(bytes[2] % 4)),
         .start_threshold_bytes = start,
-        .full_threshold_bytes = start + 1 + std.mem.readInt(u16, bytes[3..5], .little),
+        .full_threshold_bytes = start + 1 + @as(u64, std.mem.readInt(u16, bytes[3..5], .little)),
     });
     service.throttle.disabled = service.throttle.disabled or bytes[5] & 1 == 1;
     const backlog = std.mem.readInt(u32, bytes[6..10], .little);
