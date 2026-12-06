@@ -203,6 +203,9 @@ including its generated JWT secret, stays in a git-ignored `.devnet` directory. 
   fault injection, and any run replays exactly from its seed.
 - **Fuzzed.** Every decoder, parser, and state machine has a coverage-guided fuzz target and a
   seeded fuzz run that executes with the normal test suite.
+- **Formally verified.** Core protocol invariants (including GossipSub fork-topic delivery
+  scoring in [`formal/GossipScoreFormal.lean`](formal/GossipScoreFormal.lean)) are mechanized in
+  Lean 4 with zero `sorry` and zero custom axioms (`cd formal && lake build`).
 - **io_uring.** Completion-based IO on Linux, kqueue on macOS, and the same API in simulation.
 
 The [architecture overview](docs/ARCHITECTURE.md) shows how the pieces fit together.
@@ -255,6 +258,7 @@ reproduce each number. Micro benchmarks run with `just bench` and are tracked in
 - [Devnet](docs/DEVNET.md): the local all-Zig devnet.
 - [Architecture](docs/ARCHITECTURE.md): how the components fit together.
 - [Benchmarks](docs/BENCHMARKS.md): methodology and full results.
+- [CI, Formal Spec, Fuzz & Swarm Verification](etc/ci/README.md): sharded CI, Lean 4 formal proofs, fuzzing, and swarm simulation commands.
 - [Sync plan](docs/SYNC_PLAN.md): the road to a fully verified mainnet node.
 - [Style guide](docs/TIGER_STYLE.md): the TigerStyle rules this codebase follows.
 

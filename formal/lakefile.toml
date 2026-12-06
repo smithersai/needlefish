@@ -1,0 +1,8 @@
+name = "needlefish-formal"
+version = "0.1.0"
+defaultTargets = ["GossipScoreFormal"]
+
+# Core Lean 4 only (no Mathlib/Batteries). Warnings fail the build so `sorry` cannot pass.
+[[lean_lib]]
+name = "GossipScoreFormal"
+leanOptions = { warningAsError = true, autoImplicit = false }

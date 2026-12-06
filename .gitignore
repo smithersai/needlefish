@@ -13,3 +13,4 @@ zig-pkg/
 .DS_Store
 __pycache__/
 .uphill/
+.lake/

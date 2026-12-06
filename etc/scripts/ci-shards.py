@@ -143,7 +143,7 @@ CANARY = 'test:common/rlp'
 # Paths no step reads: a change to one plans no step but tidy (which reads etc/scripts/ and
 # checks the Justfile). A path in none of these lists, outside src/ and bin/, plans every step.
 NO_STEP_FILES = {'.gitignore', 'AGENTS.md', 'CLAUDE.md', 'Justfile', 'LICENSE', 'README.md'}
-NO_STEP_DIRECTORIES = ('docs/', 'etc/', '.smithers/')
+NO_STEP_DIRECTORIES = ('docs/', 'etc/', 'formal/', '.smithers/')
 # `just ci` as the Justfile spells it: {recipe: (header, body lines)}. CI runs these as named
 # steps: `tidy` as tidy, `zig build test` as every test:<package> and test:statetest (rerun with
 # -Dtest-debug-info=true when it fails, as etc/ci/shard.sh does), `zig build check` as every
@@ -552,6 +552,7 @@ def selftest():
 # (path, what changed_packages returns for it alone): None plans every step.
 PATH_CASES = [
     ('docs/TIGER_STYLE.md', (set(), False, False)),
+    ('formal/GossipScoreFormal.lean', (set(), False, False)),
     ('.smithers/factory.json', (set(), False, False)),
     ('.smithers/flows/triage.md', (set(), False, False)),
     ('AGENTS.md', (set(), False, False)),

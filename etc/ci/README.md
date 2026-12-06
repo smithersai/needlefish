@@ -21,7 +21,7 @@ What a path plans (`python3 -I etc/scripts/ci-shards.py preview 6 PATH...` print
 
 | Change | Plans |
 | --- | --- |
-| `docs/`, `.smithers/`, `etc/` outside `etc/ci/`, `AGENTS.md`, `README.md`, `Justfile` | tidy |
+| `docs/`, `formal/`, `.smithers/`, `etc/` outside `etc/ci/`, `AGENTS.md`, `README.md`, `Justfile` | tidy |
 | CI plumbing: `.github/` outside `.github/actions/zig/`, `etc/ci/`, `ci-shards.py`, `packages.py` | tidy and `test:common/rlp` |
 | A package under `src/` or `bin/` | tidy, it, its importers, the tools that import it |
 | `build.zig`, `build.zig.zon`, `packages.zon`, `src/testing/test_runner.zig`, `install-zig.sh`, `.github/actions/zig/`, or an unknown path | every step |
@@ -161,3 +161,27 @@ A push that changes `.github/workflows/` needs a token with workflow scope (or s
 automation token without it is rejected, so agents change only the files above and a
 maintainer changes the workflows. Run the same checks locally with `just ci` and
 `just test-linux`.
+
+## Local Verification: Formal Spec, Fuzzing, and Swarm Simulation
+
+```sh
+# Lean 4 formal verification (0 sorry, 0 custom axioms; Lean 4.32.0):
+# Proves the GossipSub fork-topic delivery-scoring invariant (commit 2d9b9e65):
+# inactive future/retiring fork topics accrue 0 P3/P3b deficit, single-active-fork
+# scoring prevents double-stacked -10.08 < -10.0 gossip stalls, fork activation
+# resets the 48 s window, and P4 invalid-message penalties stay active on all topics.
+(cd formal && lake build)
+
+# Coverage-guided fuzzing and seeded fuzz soak
+just fuzz
+just fuzz-soak 100 1
+
+# Deterministic simulation cluster, swarm sweep, and seed minimizer
+just sim 1317251
+just sim-swarm 200 1
+just sim-minimize 1317251
+
+# Focused P2P gossip unit tests and micro-benchmarks
+zig build test:consensus/p2p
+just bench
+```
