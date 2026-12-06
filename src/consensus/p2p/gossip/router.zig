@@ -237,6 +237,9 @@ pub const Router = struct {
     peers: []Peer,
     topics: [topics_max]Topic = @splat(.{}),
     topics_count: u8 = 0,
+    /// Bitmask of topics whose mesh-delivery deficits (P3/P3b) apply. All bits default on;
+    /// callers clear silent future/retiring topics so warm meshes do not penalize peers.
+    delivery_scored: u8 = std.math.maxInt(u8),
     mesh: [topics_max]PeerSet = @splat(0),
     seen: *seen_cache.SeenCache(8192),
     cache: mcache.Cache,
@@ -344,6 +347,35 @@ pub const Router = struct {
     pub fn is_subscribed(router: *const Router, topic: u8) bool {
         assert(topic < router.topics_count);
         return router.topics[topic].subscribed;
+    }
+
+    pub fn is_topic_delivery_scored(router: *const Router, topic: u8) bool {
+        assert(topic < router.topics_count);
+        return (router.delivery_scored & (@as(u8, 1) << @intCast(topic))) != 0;
+    }
+
+    /// Enables or disables mesh-delivery deficit penalties (P3/P3b) for `topic`.
+    /// Disabled topics keep their mesh warm and still penalize invalid messages (P4).
+    pub fn set_topic_delivery_scoring(
+        router: *Router,
+        topic: u8,
+        enabled: bool,
+        now_ns: u64,
+    ) void {
+        assert(topic < router.topics_count);
+        const mask = @as(u8, 1) << @intCast(topic);
+        const was = (router.delivery_scored & mask) != 0;
+        if (enabled) {
+            router.delivery_scored |= mask;
+        } else {
+            router.delivery_scored &= ~mask;
+        }
+        assert(((router.delivery_scored & mask) != 0) == enabled);
+        if (was == enabled) return;
+        for (router.peers) |*target| {
+            if (!target.active) continue;
+            target.counters.reset_mesh_activation(topic, now_ns);
+        }
     }
 
     // Peers.
@@ -883,7 +915,7 @@ pub const Router = struct {
         if (decay_due) router.last_decay_ns = now_ns;
         for (router.peers) |*target| {
             if (!target.active) continue;
-            if (decay_due) target.counters.decay(&params, now_ns);
+            if (decay_due) target.counters.decay_masked(&params, now_ns, router.delivery_scored);
             const colocated = router.peers_on_address(target.address);
             target.score = target.counters.compute(&params, colocated, now_ns);
         }
@@ -1107,7 +1139,13 @@ pub const Router = struct {
     fn check_invariants(router: *const Router) void {
         var active: PeerSet = 0;
         for (router.peers, 0..) |*target, slot| {
-            if (target.active) active |= bit(@intCast(slot));
+            if (!target.active) continue;
+            active |= bit(@intCast(slot));
+            var topic: u8 = 0;
+            while (topic < router.topics_count) : (topic += 1) {
+                const scored = (router.delivery_scored & (@as(u8, 1) << @intCast(topic))) != 0;
+                assert(scored or !target.counters.topics[topic].mesh_message_deliveries_active);
+            }
         }
         for (router.mesh[0..router.topics_count]) |mesh| assert(mesh & ~active == 0);
         assert(router.events_count <= events_max);

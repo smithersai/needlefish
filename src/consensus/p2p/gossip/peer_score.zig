@@ -81,13 +81,36 @@ pub const Counters = struct {
         counters.topics[topic].invalid_message_deliveries += 1;
     }
 
-    /// Applies one decay interval; counters under `decay_to_zero` snap to zero.
+    /// Resets the mesh delivery activation clock for `topic` so peers already in a warm
+    /// mesh get a full activation window when delivery scoring turns on (e.g. at a fork),
+    /// and clears any active deficit immediately when delivery scoring turns off.
+    pub fn reset_mesh_activation(counters: *Counters, topic: u8, now_ns: u64) void {
+        assert(topic < topics_max);
+        const counter = &counters.topics[topic];
+        if (counter.in_mesh) counter.mesh_joined_ns = now_ns;
+        counter.mesh_message_deliveries_active = false;
+        assert(!counter.mesh_message_deliveries_active);
+    }
+
+    /// Applies one decay interval across every topic.
     pub fn decay(counters: *Counters, params: *const score.PeerParams, now_ns: u64) void {
+        counters.decay_masked(params, now_ns, std.math.maxInt(u8));
+    }
+
+    /// Applies one decay interval; counters under `decay_to_zero` snap to zero. Only topics
+    /// whose bit is set in `delivery_scored` activate `mesh_message_deliveries_active`.
+    pub fn decay_masked(
+        counters: *Counters,
+        params: *const score.PeerParams,
+        now_ns: u64,
+        delivery_scored: u8,
+    ) void {
+        assert(topics_max == @bitSizeOf(u8));
         const floor = params.decay_to_zero;
         const penalty_decay = params.behaviour_penalty_decay;
         counters.behaviour_penalty = decayed(counters.behaviour_penalty, penalty_decay, floor);
         const topic_params = params.topic orelse return;
-        for (&counters.topics) |*counter| {
+        for (&counters.topics, 0..) |*counter, index| {
             counter.first_message_deliveries = decayed(
                 counter.first_message_deliveries,
                 topic_params.first_message_deliveries_decay,
@@ -108,11 +131,15 @@ pub const Counters = struct {
                 topic_params.invalid_message_deliveries_decay,
                 floor,
             );
-            if (counter.in_mesh and now_ns -| counter.mesh_joined_ns >=
+            const scored = (delivery_scored & (@as(u8, 1) << @intCast(index))) != 0;
+            if (!scored) {
+                counter.mesh_message_deliveries_active = false;
+            } else if (counter.in_mesh and now_ns -| counter.mesh_joined_ns >=
                 topic_params.mesh_message_deliveries_activation_ns)
             {
                 counter.mesh_message_deliveries_active = true;
             }
+            assert(scored or !counter.mesh_message_deliveries_active);
         }
     }
 
@@ -208,4 +235,37 @@ test "peer_score: colocation and behaviour penalties" {
     try std.testing.expectEqual(@as(f64, -35), counters.compute(&params, 11, 0));
     counters.behaviour_penalty = 8;
     try std.testing.expectEqual(@as(f64, -35 - 64), counters.compute(&params, 11, 0));
+}
+
+test "peer_score: delivery mask skips silent topics and reset_mesh_activation gives fresh window" {
+    const params = score.peer_params(.light, true, 2).?;
+    const topic = params.topic.?;
+    const activation = topic.mesh_message_deliveries_activation_ns;
+    var counters: Counters = .{};
+    counters.graft(2, 0);
+    counters.graft(3, 0);
+    // Topic 2 delivery-scored, topic 3 silent (future fork): only topic 2 activates.
+    counters.decay_masked(&params, activation, @as(u8, 1) << 2);
+    try std.testing.expect(counters.topics[2].mesh_message_deliveries_active);
+    try std.testing.expect(!counters.topics[3].mesh_message_deliveries_active);
+    counters.prune(&topic, 2);
+    counters.prune(&topic, 3);
+    try std.testing.expect(counters.topics[2].mesh_failure_penalty > 0);
+    try std.testing.expectEqual(@as(f64, 0), counters.topics[3].mesh_failure_penalty);
+    // Single-topic deficit stays above gossip_threshold (-10.0).
+    try std.testing.expect(
+        counters.compute(&params, 1, activation) > score.thresholds.gossip_threshold,
+    );
+    // Enabling topic 3 later resets mesh_joined_ns so warm peers get a fresh activation window.
+    counters.graft(3, activation);
+    const fork_ns = activation * 3;
+    counters.reset_mesh_activation(3, fork_ns);
+    counters.decay_masked(&params, fork_ns + activation - 1, @as(u8, 1) << 3);
+    try std.testing.expect(!counters.topics[3].mesh_message_deliveries_active);
+    counters.decay_masked(&params, fork_ns + activation, @as(u8, 1) << 3);
+    try std.testing.expect(counters.topics[3].mesh_message_deliveries_active);
+    // Invalid deliveries still apply regardless of delivery mask.
+    counters.invalid_delivery(3);
+    try std.testing.expect(counters.compute(&params, 1, fork_ns + activation) <
+        score.thresholds.graylist_threshold);
 }

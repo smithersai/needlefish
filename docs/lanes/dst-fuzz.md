@@ -456,3 +456,17 @@ provably robust.
   Side finding, not changed: local clocks clamp at 0, so a node whose offset is below minus
   the global time has a frozen clock and none of its timeouts fire (verifier 3, offset -51 s,
   never re-synced after missing block 1 in this run).
+- 2026-12-06: nightly swarm seeds 1317251 (run 47098516984) and 1410554 (run 47394028602),
+  "real gossip head lags" (peer 2 lagging by 3-5 blocks with `connected=2` and
+  `graylists_sequencer=false`). Root cause: `BlockGossip` keeps future fork topics (`v4`
+  before Isthmus) subscribed ahead of activation to warm the mesh, and scored P3/P3b
+  mesh-delivery deficits on every subscribed topic. After the 48 s activation window, the
+  silent `v4` topic added `-5.04` (`0.8 * -0.7 * 3^2`) on top of an active-topic zero-delivery
+  deficit (`-5.04` on the sequencer for every follower, and on verifier 2 for verifier 1 when
+  direct sequencer delivery beat relay delivery), pushing both scores to `-10.08 < -10.0`
+  (`gossip_threshold`) for ~48 s so IHAVE/IWANT gossip stalled past the 6 s mcache window.
+  Fix: `Router.set_topic_delivery_scoring` + `BlockGossip.update_topic_delivery_scoring`
+  charge P3/P3b delivery deficits only on the active fork's topic while keeping warm meshes
+  and P4 invalid-message penalties on every subscribed topic (resetting `mesh_joined_ns` on
+  fork activation). Both seeds pinned in `sim/swarm.zig:regressions`, plus unit tests in
+  `peer_score.zig`, `router_test.zig`, and `handler_test.zig`.

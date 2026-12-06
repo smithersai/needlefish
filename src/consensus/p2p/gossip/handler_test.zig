@@ -212,3 +212,58 @@ test "block gossip: old topics retire after their fork leaves the age window" {
     try std.testing.expectEqual([4]u64{ 1, 1, 0, 0 }, gossip.stats.retirements);
     try std.testing.expectEqual([4]u64{ 0, 1, 0, 0 }, gossip.stats.blocked_outbound);
 }
+
+test "block gossip: unactivated future topic does not push peers below gossip_threshold" {
+    const score = @import("../peers/score.zig");
+    const net = try std.testing.allocator.create(Net);
+    defer std.testing.allocator.destroy(net);
+    try net.init();
+    defer net.deinit();
+    // Run 55 s of heartbeats (> 48 s mesh_message_deliveries activation) with zero traffic
+    // on both active v3 (index 2) and unactivated future v4 (index 3).
+    for (0..110) |_| try net.heartbeat();
+    for (1..nodes) |peer_index| {
+        const slot = net.slots[0][peer_index].?;
+        const router = &net.gossips[0].router;
+        // Without delivery scoring disabled on v4, v3 + v4 stacked to -10.08 (< -10.0).
+        try std.testing.expect(router.peer_score_value(slot) > score.thresholds.gossip_threshold);
+        try std.testing.expectEqual(
+            @as(f64, 0),
+            router.peer(slot).counters.topics[3].mesh_failure_penalty,
+        );
+    }
+    var value = try net.payload(42);
+    value.timestamp = net.now_ns / ns_per_s;
+    value.block_hash = try validity.block_hash(&net.rollup, &value, beacon_root);
+    _ = try net.gossips[0].publish(net.secret, beacon_root, value, net.now_ns);
+    try net.flush();
+    try net.heartbeat();
+    for (net.gossips[1..]) |gossip| {
+        try std.testing.expectEqual(@as(u64, 1), gossip.stats.accepted);
+    }
+}
+
+test "block gossip: fork transition moves delivery scoring from old topic to new topic" {
+    const net = try std.testing.allocator.create(Net);
+    defer std.testing.allocator.destroy(net);
+    try net.init();
+    defer net.deinit();
+    const isthmus_s = now_s + 100;
+    net.rollup.upgrades.set(.isthmus, isthmus_s);
+    for (0..4) |_| try net.heartbeat();
+    const router = &net.gossips[0].router;
+    const topics = net.gossips[0].topics;
+    try std.testing.expect(!router.is_topic_delivery_scored(topics[0]));
+    try std.testing.expect(!router.is_topic_delivery_scored(topics[1]));
+    try std.testing.expect(router.is_topic_delivery_scored(topics[2]));
+    try std.testing.expect(!router.is_topic_delivery_scored(topics[3]));
+    // Advance across Isthmus activation (still inside v3's 60 s retirement grace window).
+    net.now_ns = (isthmus_s + 10) * ns_per_s;
+    try net.heartbeat();
+    try std.testing.expect(router.is_subscribed(topics[2]));
+    try std.testing.expect(!router.is_topic_delivery_scored(topics[2]));
+    try std.testing.expect(router.is_topic_delivery_scored(topics[3]));
+    const slot = net.slots[0][1].?;
+    try std.testing.expect(!router.peer(slot).counters.topics[2].mesh_message_deliveries_active);
+    try std.testing.expect(!router.peer(slot).counters.topics[3].mesh_message_deliveries_active);
+}

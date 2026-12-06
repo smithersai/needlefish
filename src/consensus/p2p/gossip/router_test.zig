@@ -467,3 +467,62 @@ test "router: control-message floods are bounded per peer; honest gossip still f
     try std.testing.expect(victim.peer_score_value(attacker) < config.thresholds.gossip_threshold);
     try std.testing.expectEqual(@as(u64, 0), victim.mesh_peers(0));
 }
+
+test "router: delivery-disabled topic keeps zero-delivery peer above gossip_threshold" {
+    const future_topic = "/optimism/8453/4/blocks";
+    const cluster = try std.testing.allocator.create(Cluster);
+    defer std.testing.allocator.destroy(cluster);
+    try cluster.init(2, 51, scored_config());
+    defer cluster.deinit();
+    const future_a = try cluster.routers[0].subscribe(future_topic);
+    const future_b = try cluster.routers[1].subscribe(future_topic);
+    cluster.routers[0].set_topic_delivery_scoring(future_a, false, 0);
+    cluster.routers[1].set_topic_delivery_scoring(future_b, false, 0);
+    cluster.connect(0, 1);
+    for (0..110) |_| try cluster.heartbeat();
+    const slot_on_0 = cluster.slots[0][1].?;
+    // Active topic 0 pruned peer 1 (-5.04), silent future topic added 0 deficit, so peer 1
+    // stays above gossip_threshold (-10.0) and IHAVE/IWANT still delivers new messages.
+    try std.testing.expect(cluster.routers[0].peer_score_value(slot_on_0) >
+        score.thresholds.gossip_threshold);
+    try std.testing.expectEqual(
+        @as(f64, 0),
+        cluster.routers[0].peer(slot_on_0).counters.topics[future_a].mesh_failure_penalty,
+    );
+    _ = try cluster.routers[0].publish(0, "after-activation", cluster.now_ns);
+    try cluster.flush();
+    try cluster.heartbeat();
+    try std.testing.expectEqual(@as(u32, 1), cluster.received[1]);
+}
+
+test "router: delivery-disabled topic keeps warm mesh and resets activation on enable" {
+    const future_topic = "/optimism/8453/4/blocks";
+    const cluster = try std.testing.allocator.create(Cluster);
+    defer std.testing.allocator.destroy(cluster);
+    try cluster.init(2, 52, scored_config());
+    defer cluster.deinit();
+    const future_a = try cluster.routers[0].subscribe(future_topic);
+    const future_b = try cluster.routers[1].subscribe(future_topic);
+    cluster.routers[0].set_topic_delivery_scoring(future_a, false, 0);
+    cluster.routers[1].set_topic_delivery_scoring(future_b, false, 0);
+    cluster.connect(0, 1);
+    for (0..2) |_| try cluster.heartbeat();
+    for (0..4) |i| {
+        const a_msg = [_]u8{ 'a', @truncate(i) };
+        const b_msg = [_]u8{ 'b', @truncate(i) };
+        _ = try cluster.routers[0].publish(0, &a_msg, cluster.now_ns);
+        _ = try cluster.routers[1].publish(0, &b_msg, cluster.now_ns);
+        try cluster.flush();
+    }
+    for (0..110) |_| try cluster.heartbeat();
+    const slot = cluster.slots[0][1].?;
+    try std.testing.expect(cluster.routers[0].mesh_peers(future_a) != 0);
+    try std.testing.expectEqual(
+        @as(f64, 0),
+        cluster.routers[0].peer(slot).counters.topics[future_a].mesh_failure_penalty,
+    );
+    cluster.routers[0].set_topic_delivery_scoring(future_a, true, cluster.now_ns);
+    try cluster.heartbeat();
+    const counters = &cluster.routers[0].peer(slot).counters.topics[future_a];
+    try std.testing.expect(!counters.mesh_message_deliveries_active);
+}

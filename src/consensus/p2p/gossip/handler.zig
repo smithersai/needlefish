@@ -361,7 +361,24 @@ pub const BlockGossip = struct {
 
     pub fn heartbeat(gossip: *BlockGossip, now_ns: u64) void {
         _ = gossip.retire_topics(now_ns);
+        gossip.update_topic_delivery_scoring(now_ns);
         gossip.router.heartbeat(now_ns);
+    }
+
+    /// Charges mesh-delivery deficits (P3/P3b) only on the active fork's block topic.
+    /// Future topics stay subscribed ahead of activation to warm the mesh and retiring
+    /// topics stay subscribed through the 60 s grace window, but neither carries regular
+    /// traffic; scoring deficits on them penalizes honest peers and stacks with an
+    /// active-topic deficit to drop peers below `gossip_threshold` (-10.0).
+    fn update_topic_delivery_scoring(gossip: *BlockGossip, now_ns: u64) void {
+        const active = block.version_at(gossip.validator.config, now_ns / ns_per_s);
+        var enabled_count: u32 = 0;
+        for (versions, gossip.topics) |version, topic| {
+            const enabled = version == active and gossip.router.is_subscribed(topic);
+            gossip.router.set_topic_delivery_scoring(topic, enabled, now_ns);
+            enabled_count += @intFromBool(enabled);
+        }
+        assert(enabled_count <= 1);
     }
 
     /// Unsubscribes block topics that can no longer carry a block inside the accepted
