@@ -14,9 +14,16 @@ the active fork topic`):
 
 ## Arithmetic Representation
 
-All scores are represented in exact fixed-point integer micro-units (`1_000_000 = 1.0`),
-and delivery counters in hundredths (`100 = 1.00`), so every parameter from `score.zig`
-for the 2-second Base profile is represented with zero floating-point rounding error:
+Scores use fixed-point integer micro-units (`1_000_000 = 1.0`) and delivery counters use
+hundredths (`100 = 1.00`), so the weights, thresholds and caps listed below for the 2-second
+Base profile are represented exactly. The model is still quantized:
+
+* `weightedP1` rounds down to a whole micro-unit (one quantum is `4_444`, not `4_444.44…`).
+* Decay results are whole model units: hundredths for delivery counters, hundredths squared
+  for `meshFailurePenalty`, and whole counts for `invalidDeliveries` and `behaviourPenalty`.
+  Fractional results, such as `0.5` invalid deliveries, are outside the model.
+
+Constants:
 
 * `topic_weight = 0.8`
 * `mesh_message_deliveries_weight = -0.7`, `threshold = 3.0` (`300` hundredths)
@@ -89,7 +96,9 @@ structure DecayFn where
   zero_fixed : apply 0 = 0
   nonincreasing : ∀ x, apply x ≤ x
 
-/-- Decay parameters for one decay interval (abstract over any decay factor in `[0, 1]`). -/
+/-- Decay parameters for one decay interval: any maps on whole model units satisfying `DecayFn`.
+    Real-valued decay is covered only after rounding to those units (e.g. `1 * 0.5` becomes
+    `0` or `1`). -/
 structure DecayModel where
   firstDecay : DecayFn
   meshDecay : DecayFn
@@ -210,9 +219,10 @@ def RouterState.updateTopicDeliveryScoring (r : RouterState) (activeFork : Topic
 def RouterState.decay (r : RouterState) (dm : DecayModel) (nowNs : Nat) : RouterState :=
   { r with counters := r.counters.decayMasked dm nowNs r.deliveryScored }
 
--- ── Exact Scoring Function (`peer_score.zig:146-196`) ──────────────────────────
+-- ── Fixed-Point Scoring Function (`peer_score.zig:146-196`) ────────────────────
 
-/-- Weighted P1 (time in mesh), always `0 ≤ weightedP1 ≤ 8_000_000` (`8.0`). -/
+/-- Weighted P1 (time in mesh), rounded down to a whole micro-unit;
+    always `0 ≤ weightedP1 ≤ 8_000_000` (`8.0`). -/
 def weightedP1 (tc : TopicCounters) (nowNs : Nat) : Int :=
   if tc.inMesh then
     let quanta := min ((nowNs - tc.meshJoinedNs) / timeInMeshQuantumNs) timeInMeshCapQuanta
@@ -258,7 +268,7 @@ def behaviourPenaltyTerm (bp : Nat) : Int :=
   else
     0
 
-/-- Exact total peer score in micro-units (`peer_score.zig:146`). -/
+/-- Fixed-point total peer score in micro-units, with P1 rounded down (`peer_score.zig:146`). -/
 def Counters.compute (c : Counters) (peersOnIp : Nat) (nowNs : Nat) : Int :=
   min (sumTopicScores c nowNs) topicScoreCap
     + ipColocationPenalty peersOnIp
@@ -443,8 +453,9 @@ theorem updateTopicDeliveryScoring_atMostOne
 /-- Before commit `2d9b9e65`: a peer grafted into both an active topic (`v3`, id 2) and a
     silent future fork topic (`v4`, id 3) with delivery scoring enabled on BOTH suffers
     double-stacked zero-delivery deficits after 48 s: `2 * (-5.04) = -10.08 < -10.0`
-    (`gossipThreshold`), pushing its score below `gossipThreshold` and stalling IHAVE/IWANT
-    gossip. -/
+    (`gossipThreshold`). While both topics stay in mesh, P1 credit keeps the full score at
+    `-9.866668`, just above the threshold. Pruning both removes that credit and turns the
+    deficits into sticky P3b, so the score falls to `-10.08` and IHAVE/IWANT gossip stalls. -/
 theorem double_stack_regression_witness :
     let v3 : TopicId := ⟨2, by decide⟩
     let v4 : TopicId := ⟨3, by decide⟩
@@ -457,6 +468,8 @@ theorem double_stack_regression_witness :
     let cPruned := (c2.prune v3).prune v4
     weightedP3 (c2.topics v3) + weightedP3 (c2.topics v4) = -10_080_000
       ∧ weightedP3 (c2.topics v3) + weightedP3 (c2.topics v4) < gossipThreshold
+      ∧ c2.compute 1 activationWindowNs = -9_866_668
+      ∧ c2.compute 1 activationWindowNs > gossipThreshold
       ∧ cPruned.compute 1 activationWindowNs = -10_080_000
       ∧ cPruned.compute 1 activationWindowNs < gossipThreshold := by
   decide
