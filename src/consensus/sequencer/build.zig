@@ -26,7 +26,13 @@ const AttributesBuilder = attributes_module.AttributesBuilder;
 const PayloadAttributes = attributes_module.PayloadAttributes;
 const OriginSelector = origin_module.OriginSelector;
 
-pub const ResetReason = enum { l1_origin_unavailable, l1_origin_orphaned, l1_origin_inconsistent };
+pub const ResetReason = enum {
+    l1_origin_unavailable,
+    l1_origin_orphaned,
+    l1_origin_inconsistent,
+    /// The attributes builder rejected the head or its L1 origin with a reset-kind error.
+    attributes_reset,
+};
 
 pub const Outcome = union(enum) {
     /// Attributes for the child of `parent`; the caller owns `attributes`.
@@ -112,7 +118,8 @@ pub fn build_on(
     const epoch = l1_origin.id();
     var attributes = builder.prepare_payload_attributes(chain, unsafe_head, epoch) catch |err|
         switch (errors.kind(err)) {
-            .temporary, .reset => return .deferred,
+            .temporary => return .deferred,
+            .reset => return .{ .reset = .attributes_reset },
             .critical => return err,
         };
     const parent_timestamp = unsafe_head.block_info.timestamp;
@@ -191,22 +198,54 @@ test "sequencer build: attributes on the unsafe head, pool gating" {
     try testing.expect(empty.ready.attributes.no_tx_pool);
 }
 
-test "sequencer build: next epoch, inconsistent origin, missing data" {
+test "sequencer build: next epoch, unknown origin, missing data" {
     var fixture: Fixture = undefined;
     fixture.init();
     fixture.set_head(6, 1012, 0);
     var outcome = try fixture.build(false);
     defer outcome.ready.attributes.deinit(testing.allocator);
     try testing.expectEqual(@as(u64, 1), outcome.ready.l1_origin.number);
-    // A head whose origin is two L1 blocks behind the selected origin is inconsistent.
+    // A head whose origin hash is unknown to the L1 provider needs a reset.
     fixture.selector.reset();
     fixture.set_head(7, 1014, 0);
     fixture.head.l1_origin = fixture.chain.blocks[2].id();
     fixture.head.l1_origin.hash.bytes[0] ^= 1;
     const reset = try fixture.build(false);
     try testing.expect(reset == .reset);
+    try testing.expectEqual(ResetReason.l1_origin_unavailable, reset.reset);
     fixture.selector.reset();
     fixture.set_head(7, 1014, 1);
+    fixture.chain.unavailable_from = 1;
+    try testing.expect(try fixture.build(false) == .deferred);
+}
+
+test "sequencer build: an orphaned next origin asks for a reset" {
+    var fixture: Fixture = undefined;
+    fixture.init();
+    fixture.chain.blocks[1].parent_hash.bytes[0] ^= 1;
+    const outcome = try fixture.build(false);
+    try testing.expect(outcome == .reset);
+    try testing.expectEqual(ResetReason.l1_origin_orphaned, outcome.reset);
+}
+
+test "sequencer build: a builder reset error asks for a reset" {
+    var fixture: Fixture = undefined;
+    fixture.init();
+    // The child's time (1002) is before its L1 origin's (1012), which the builder rejects.
+    fixture.set_head(0, 1000, 1);
+    const outcome = try fixture.build(false);
+    try testing.expect(outcome == .reset);
+    try testing.expectEqual(ResetReason.attributes_reset, outcome.reset);
+}
+
+test "sequencer build: a temporary builder error defers" {
+    var fixture: Fixture = undefined;
+    fixture.init();
+    // Cache L1 block 1 in the selector, then select it while the builder cannot fetch it.
+    var first = try fixture.build(false);
+    defer first.ready.attributes.deinit(testing.allocator);
+    try testing.expect(fixture.selector.next != null);
+    fixture.set_head(6, 1012, 0);
     fixture.chain.unavailable_from = 1;
     try testing.expect(try fixture.build(false) == .deferred);
 }
