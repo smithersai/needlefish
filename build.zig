@@ -151,7 +151,8 @@ pub fn build(b: *std.Build) void {
         .description = "Run micro benchmarks",
     });
 
-    const statetest = add_vector_tools(b, modules, target, optimize);
+    const vectors = add_vector_tools(b, modules, target, optimize);
+    const statetest = vectors.statetest;
     // `etc/bench/evm2.sh` installs the state-test runner (`statetest --bench`) per build mode.
     const bench_tools = b.step("bench-tools", "Install the benchmark tools (statetest)");
     bench_tools.dependOn(&b.addInstallArtifact(statetest, .{}).step);
@@ -174,6 +175,12 @@ pub fn build(b: *std.Build) void {
     assert_named_dependencies(test_step, "test:");
     assert_named_dependencies(check_step, "check:");
     assert_checks_covered(b, check_step);
+    const checks = check_step.dependencies.items;
+    for (vectors.checks) |check| {
+        const dependencies = check.dependencies.items;
+        std.debug.assert(dependencies.len == 1 and dependencies[0].tag == .compile);
+        std.debug.assert(std.mem.findScalar(*std.Build.Step, checks, check) != null);
+    }
 }
 
 /// The named steps `zig build test` and `zig build check` depend on besides each package's
@@ -186,6 +193,10 @@ const ci_steps = [_][]const u8{
     "test:statetest",
     "check:simulator",
     "check:bench",
+    "check:txcheck",
+    "check:txtest",
+    "check:blockrlp",
+    "check:genesischeck",
     "check:kzg-lines",
     "check:secp-tables",
 };
@@ -526,13 +537,18 @@ fn test_root_module(
     return copy;
 }
 
+const VectorTools = struct {
+    statetest: *std.Build.Step.Compile,
+    checks: [4]*std.Build.Step,
+};
+
 /// Runners over public vectors fetched by `just vectors`.
 fn add_vector_tools(
     b: *std.Build,
     modules: []const *std.Build.Module,
     target: std.Build.ResolvedTarget,
     optimize: std.builtin.OptimizeMode,
-) *std.Build.Step.Compile {
+) VectorTools {
     const uses_base: []const std.Build.Module.Import = &.{
         .{ .name = "base", .module = modules[package_index("base")] },
     };
@@ -549,7 +565,7 @@ fn add_vector_tools(
     });
 
     // Real chain blocks, one transaction at a time on its prestateTracer pre-state.
-    _ = add_tool(b, uses_base, target, optimize, .{
+    const txcheck = add_tool(b, uses_base, target, optimize, .{
         .name = "txcheck",
         .path = "src/execution/evm/tx_check_main.zig",
         .step = "txcheck",
@@ -557,7 +573,7 @@ fn add_vector_tools(
     });
 
     // ethereum/tests TransactionTests through the strict tx decoder.
-    _ = add_tool(b, uses_base, target, optimize, .{
+    const txtest = add_tool(b, uses_base, target, optimize, .{
         .name = "txtest",
         .path = "src/common/consensus/tx_test_main.zig",
         .step = "txtest",
@@ -565,7 +581,7 @@ fn add_vector_tools(
     });
 
     // ethereum/tests BlockchainTests block RLP through the strict block decoder.
-    _ = add_tool(b, uses_base, target, optimize, .{
+    const blockrlp = add_tool(b, uses_base, target, optimize, .{
         .name = "blockrlp",
         .path = "src/common/consensus/block_test_main.zig",
         .step = "blockrlp",
@@ -573,13 +589,21 @@ fn add_vector_tools(
     });
 
     // base/base genesis parity (files from `just vectors`).
-    _ = add_tool(b, uses_base, target, optimize, .{
+    const genesischeck = add_tool(b, uses_base, target, optimize, .{
         .name = "genesischeck",
         .path = "src/common/genesis/check_main.zig",
         .step = "genesischeck",
         .description = "Check genesis files: zig build genesischeck -- <genesis.json>...",
     });
-    return statetest;
+    // CI needs the compiles only. The run steps require separately fetched vector files.
+    const tools = [_]*std.Build.Step.Compile{ txcheck, txtest, blockrlp, genesischeck };
+    var checks: [tools.len]*std.Build.Step = undefined;
+    for (tools, &checks) |tool, *check| {
+        const name = b.fmt("check:{s}", .{tool.name});
+        check.* = b.step(name, b.fmt("Compile {s}", .{tool.name}));
+        check.*.dependOn(&tool.step);
+    }
+    return .{ .statetest = statetest, .checks = checks };
 }
 
 const Tool = struct {

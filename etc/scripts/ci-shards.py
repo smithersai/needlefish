@@ -172,6 +172,10 @@ TOOLS = {
     'test:statetest': 'execution/evm',
     'check:simulator': 'base',
     'check:bench': 'base',
+    'check:txcheck': 'base',
+    'check:txtest': 'base',
+    'check:blockrlp': 'base',
+    'check:genesischeck': 'base',
     'check:kzg-lines': 'base',
     'check:secp-tables': 'base',
 }
