@@ -33,7 +33,7 @@
           "type": "code",
           "title": "Set up",
           "language": "sh",
-          "code": "git clone https://github.com/smithersai/needlefish && cd needlefish\nzig version          # 0.17.1 exactly; `just release` downloads it if missing\nzig build test       # every unit test and seeded fuzz run\njust tidy            # zig fmt, 100 columns, 70-line functions, secrets, zero deps\njust sim 42          # deterministic simulation of the whole cluster, one seed\njust devnet up       # L1 dev chain, sequencer, batcher, verifier, 200 ms L2 blocks"
+          "code": "git clone https://github.com/smithersai/needlefish && cd needlefish\n# Install just first. The Zig download also needs curl and tar with xz support.\nif [ \"$(zig version 2>/dev/null)\" != \"0.17.1\" ]\nthen\n    just release\n    export PATH=\"$PWD/.cache/zig:$PATH\"\nfi\nversion=$(zig version)\nif [ \"$version\" = \"0.17.1\" ]\nthen\n    echo \"Using Zig $version\"\n    zig build test       # every unit test and seeded fuzz run\n    just tidy            # zig fmt, 100 columns, 70-line functions, secrets, zero deps\n    just sim 42          # deterministic simulation of the whole cluster, one seed\n    just devnet up       # L1 dev chain, sequencer, batcher, verifier, 200 ms L2 blocks\nelse\n    echo \"Zig 0.17.1 is required. Check the download and PATH.\" >&2\nfi"
         },
         {
           "type": "cards",
